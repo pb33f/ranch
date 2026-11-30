@@ -523,25 +523,32 @@ func (conn *stompConn) handleSend(f *frame.Frame) error {
 	}
 
 	// reject SENDing directly to non-request channels by clients
-	if !conn.config.IsAppRequestDestination(f.Header.Get(frame.Destination)) {
+	if !conn.config.IsAppRequestDestination(dest) {
 		return invalidSendDestinationError
 	}
 
-	err := conn.sendReceiptResponse(f)
-	if err != nil {
-		return err
-	}
+	// Authorization must run before acknowledging a SEND or exposing it to the application.
+	handler := ChainCommandMiddleware(conn.config.GetMiddlewareRegistry(), frame.SEND, func(_ StompConn, f *frame.Frame) error {
+		if f == nil || f.Header == nil || f.Command != frame.SEND || containsHeader(f, frame.Transaction) || f.Header.Get(frame.Destination) != dest {
+			return invalidFrameError
+		}
+		err := conn.sendReceiptResponse(f)
+		if err != nil {
+			return err
+		}
 
-	f.Command = frame.MESSAGE
-	conn.sendEvent(&ConnEvent{
-		ConnId:      conn.GetId(),
-		eventType:   IncomingMessage,
-		destination: dest,
-		frame:       f,
-		conn:        conn,
+		f.Command = frame.MESSAGE
+		conn.sendEvent(&ConnEvent{
+			ConnId:      conn.GetId(),
+			eventType:   IncomingMessage,
+			destination: f.Header.Get(frame.Destination),
+			frame:       f,
+			conn:        conn,
+		})
+
+		return nil
 	})
-
-	return nil
+	return handler(conn, f)
 }
 
 func (conn *stompConn) sendReceiptResponse(f *frame.Frame) error {

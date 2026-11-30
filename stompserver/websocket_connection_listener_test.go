@@ -4,6 +4,7 @@
 package stompserver
 
 import (
+	"bytes"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -274,4 +275,41 @@ func TestListener_SetIPBlockingCheckerViaServer(t *testing.T) {
 	wsListener := listener.(*webSocketConnectionListener)
 	got := wsListener.getIPBlockingChecker()
 	assert.Equal(t, mock, got, "SetIPBlockingChecker on server should propagate to WebSocket listener")
+}
+
+func TestBoundedWebSocketFrame(t *testing.T) {
+	for _, tc := range []struct {
+		name, message string
+		valid         bool
+	}{
+		{"heartbeat", "\n", true}, {"body", "SEND\ncontent-length:1\n\nx\x00", true},
+		{"no length", "SEND\r\n\r\ntext\x00", true}, {"short body", "SEND\ncontent-length:2\n\nx\x00", false},
+		{"negative length", "SEND\ncontent-length:-1\n\n\x00", false}, {"identical lengths", "SEND\ncontent-length:0\ncontent-length:0\n\n\x00", true}, {"different lengths", "SEND\ncontent-length:1\ncontent-length:0\n\nx\x00", false},
+		{"missing separator", "SEND\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := readWebSocketFrame([]byte(tc.message))
+			if (err == nil) != tc.valid {
+				t.Fatalf("valid=%v error=%v", tc.valid, err)
+			}
+		})
+	}
+	if _, err := readWebSocketFrame(make([]byte, MaxWebSocketFrameBytes+1)); err == nil {
+		t.Fatal("oversize frame accepted")
+	}
+}
+
+func TestWebSocketFrameBoundary(t *testing.T) {
+	header := []byte("SEND\n\n")
+	data := bytes.Repeat([]byte{'x'}, MaxWebSocketFrameBytes)
+	copy(data, header)
+	data[len(data)-1] = 0
+	f, err := readWebSocketFrame(data)
+	if err != nil || len(f.Body) != len(data)-len(header)-1 {
+		t.Fatalf("exact-limit body: %v", err)
+	}
+	f, err = readWebSocketFrame([]byte("SEND\ncontent-length:3\n\na\x00b\x00"))
+	if err != nil || !bytes.Equal(f.Body, []byte{'a', 0, 'b'}) {
+		t.Fatalf("binary body: %v", err)
+	}
 }
