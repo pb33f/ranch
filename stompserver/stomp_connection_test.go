@@ -868,3 +868,26 @@ func verifyFrame(t *testing.T, actualFrame *frame.Frame, expectedFrame *frame.Fr
 		assert.Equal(t, actualFrame.Header.Get(key), value)
 	}
 }
+
+func TestSendAppliesCommandMiddlewareBeforeReceipt(t *testing.T) {
+	config := NewStompConfig(0, []string{"/pub/"})
+	blocked := errors.New("read only")
+	config.SetMiddlewareRegistry(MiddlewareRegistry{frame.SEND: {func(next FrameHandlerFunc) FrameHandlerFunc {
+		return func(c StompConn, f *frame.Frame) error {
+			if f.Header.Get(frame.Destination) == "/pub/read-only" {
+				return blocked
+			}
+			return next(c, f)
+		}
+	}}})
+	conn, raw, events := getTestStompConn(config, nil)
+	raw.SendConnectFrame()
+	<-events
+	initial := len(raw.sentFrames)
+	err := conn.handleSend(frame.New(frame.SEND, frame.Destination, "/pub/read-only", frame.Receipt, "receipt"))
+	assert.ErrorIs(t, err, blocked)
+	assert.Equal(t, initial, len(raw.sentFrames))
+	assert.Empty(t, events)
+	assert.NoError(t, conn.handleSend(frame.New(frame.SEND, frame.Destination, "/pub/allowed")))
+	assert.Equal(t, IncomingMessage, (<-events).eventType)
+}

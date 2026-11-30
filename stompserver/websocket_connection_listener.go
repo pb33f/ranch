@@ -4,14 +4,17 @@
 package stompserver
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"github.com/go-stomp/stomp/v3/frame"
 	"github.com/gorilla/websocket"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -32,15 +35,56 @@ type WebSocketStompConnection struct {
 	writeMutex sync.Mutex
 }
 
+// MaxWebSocketFrameBytes limits an inbound, decoded STOMP WebSocket message.
+const MaxWebSocketFrameBytes = 1 << 20
+
 // ReadFrame reads a single STOMP frame from the WebSocket.
 func (c *WebSocketStompConnection) ReadFrame() (*frame.Frame, error) {
+	c.WSCon.SetReadLimit(MaxWebSocketFrameBytes)
 	_, r, err := c.WSCon.NextReader()
 	if err != nil {
 		return nil, err
 	}
-	frameR := frame.NewReader(r)
-	f, e := frameR.Read()
-	return f, e
+	if err := c.WSCon.SetReadDeadline(time.Now().Add(30 * time.Second)); err != nil {
+		return nil, err
+	}
+	data, err := io.ReadAll(io.LimitReader(r, MaxWebSocketFrameBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	return readWebSocketFrame(data)
+}
+
+// The STOMP reader allocates the declared content length. Check it against the
+// bytes that actually arrived before handing the frame to the parser.
+func readWebSocketFrame(data []byte) (*frame.Frame, error) {
+	if len(data) > MaxWebSocketFrameBytes {
+		return nil, frame.ErrInvalidFrameFormat
+	}
+	rest := data
+	declared := -1
+	for lines := 0; ; lines++ {
+		line, next, ok := bytes.Cut(rest, []byte{'\n'})
+		if !ok || lines > 256 {
+			return nil, frame.ErrInvalidFrameFormat
+		}
+		line = bytes.TrimSuffix(line, []byte{'\r'})
+		if len(line) == 0 {
+			if declared >= 0 && (declared >= len(next) || next[declared] != 0) {
+				return nil, frame.ErrInvalidFrameFormat
+			}
+			break
+		}
+		if value, found := bytes.CutPrefix(line, []byte("content-length:")); found {
+			n, err := strconv.Atoi(string(value))
+			if err != nil || n < 0 || n > MaxWebSocketFrameBytes || (declared >= 0 && declared != n) {
+				return nil, frame.ErrInvalidFrameFormat
+			}
+			declared = n
+		}
+		rest = next
+	}
+	return frame.NewReader(bytes.NewReader(data)).Read()
 }
 
 // WriteFrame writes a single STOMP frame to the WebSocket.
@@ -192,8 +236,9 @@ func (l *webSocketConnectionListener) websocketHandler(upgrader *websocket.Upgra
 			return
 		}
 
-		upgrader.Subprotocols = websocket.Subprotocols(request)
-		conn, err := upgrader.Upgrade(writer, request, nil)
+		options := *upgrader
+		options.Subprotocols = websocket.Subprotocols(request)
+		conn, err := options.Upgrade(writer, request, nil)
 		if err != nil {
 			l.connectionsChannel <- RawConnResult{Err: err}
 			return
