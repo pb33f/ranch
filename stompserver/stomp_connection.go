@@ -18,6 +18,11 @@ import (
 // MiddlewareRegistry maps STOMP commands or "*" to middleware chains.
 type MiddlewareRegistry map[string][]MiddlewareFunc
 
+// EnforcesSendMiddleware reports whether incoming SEND frames pass a configured middleware chain.
+func (r MiddlewareRegistry) EnforcesSendMiddleware() bool {
+	return len(r[frame.SEND]) != 0 || len(r["*"]) != 0
+}
+
 // FrameHandlerFunc is a function that processes a STOMP frame.
 type FrameHandlerFunc func(conn StompConn, f *frame.Frame) error
 

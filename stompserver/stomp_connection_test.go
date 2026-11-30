@@ -891,3 +891,13 @@ func TestSendAppliesCommandMiddlewareBeforeReceipt(t *testing.T) {
 	assert.NoError(t, conn.handleSend(frame.New(frame.SEND, frame.Destination, "/pub/allowed")))
 	assert.Equal(t, IncomingMessage, (<-events).eventType)
 }
+
+func TestSendMiddlewareCapability(t *testing.T) {
+	var registry MiddlewareRegistry
+	assert.False(t, registry.EnforcesSendMiddleware())
+	pass := func(next FrameHandlerFunc) FrameHandlerFunc { return next }
+	for _, command := range []string{"*", frame.SEND} {
+		assert.True(t, (MiddlewareRegistry{command: {pass}}).EnforcesSendMiddleware())
+	}
+	assert.False(t, (MiddlewareRegistry{frame.SUBSCRIBE: {pass}}).EnforcesSendMiddleware())
+}
